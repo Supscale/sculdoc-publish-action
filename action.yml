@@ -1,0 +1,57 @@
+name: Sculdoc — publish templates
+description: Templates as code — validate, diff and publish the Sculdoc templates of a repository
+author: Supscale
+branding:
+    icon: file-text
+    color: blue
+inputs:
+    api-url:
+        description: Origin of the Sculdoc API (without /v1), e.g. https://api.sculdoc.example
+        required: true
+    api-key:
+        description: Publication API key of the organization (`access` publish), from a secret
+        required: true
+    dir:
+        description: A template directory (with sculdoc.json), or a directory whose sub-directories are templates
+        required: false
+        default: .
+    publish:
+        description: "`true`: push and publish what changed; `false`: dry run (validation and diff). Never publishes on pull_request events."
+        required: false
+        default: 'true'
+    changelog:
+        description: Changelog of the publication (default `Publication depuis le commit <sha>`)
+        required: false
+        default: ''
+    against:
+        description: Version the dry run compares with (number or `latest`)
+        required: false
+        default: latest
+    comment:
+        description: 'Dry run on a pull request: post (and update) the report as a comment'
+        required: false
+        default: 'true'
+    github-token:
+        description: Token used to comment on the pull request (pull-requests write)
+        required: false
+        default: ${{ github.token }}
+outputs:
+    mode:
+        description: '`publish` or `check`'
+    version:
+        description: Version number of the template (one template), published or already current
+    docs-url:
+        description: URL of the generated documentation of that version (read with an API key)
+    published:
+        description: '`true` when a new version was published (one template)'
+    versions:
+        description: 'JSON: `{ "<slug>": <version> }` for every template'
+    docs-urls:
+        description: 'JSON: `{ "<slug>": "<url>" }`'
+    breaking:
+        description: Dry run — `true` when a change breaks the data contract of the compared version
+    valid:
+        description: Dry run — `true` when every template would be published
+runs:
+    using: node24
+    main: dist/index.mjs
