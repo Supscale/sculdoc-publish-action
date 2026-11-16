@@ -70,33 +70,31 @@ var Api = class {
 
 // ../cli/dist/commands.js
 import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync3, writeFileSync as writeFileSync2 } from "node:fs";
-import { dirname as dirname2, join as join3, resolve as resolve2 } from "node:path";
+import { basename as basename2, dirname as dirname2, join as join3, resolve as resolve2 } from "node:path";
 import { parseArgs } from "node:util";
-
-// ../../packages/shared/dist/canonical.js
-function canonicalize(value) {
-  if (value === null || typeof value !== "object")
-    return JSON.stringify(value) ?? "null";
-  if (Array.isArray(value))
-    return `[${value.map(canonicalize).join(",")}]`;
-  const entries = Object.entries(value).filter(([, v]) => v !== void 0).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalize(v)}`).join(",")}}`;
-}
 
 // ../../packages/shared/dist/errors.js
 var SculdocError = class extends Error {
   code;
   path;
   issues;
+  params;
   constructor(code2, message, opts = {}) {
     super(message, opts.cause === void 0 ? void 0 : { cause: opts.cause });
     this.name = new.target.name;
     this.code = code2;
     this.path = opts.path;
     this.issues = opts.issues ?? [];
+    this.params = opts.params;
   }
   toJSON() {
-    return this.path === void 0 ? { code: this.code, message: this.message, issues: this.issues } : { code: this.code, message: this.message, path: this.path, issues: this.issues };
+    return {
+      code: this.code,
+      message: this.message,
+      ...this.path === void 0 ? {} : { path: this.path },
+      ...this.params === void 0 ? {} : { params: this.params },
+      issues: this.issues
+    };
   }
 };
 var ValidationError = class extends SculdocError {
@@ -105,19 +103,134 @@ var ValidationError = class extends SculdocError {
   }
 };
 
-// ../../packages/shared/dist/log.js
-function createLogger(bound = {}, write = (l) => console.log(l)) {
-  const emit = (severity, message, fields) => write(JSON.stringify({ severity, message, time: (/* @__PURE__ */ new Date()).toISOString(), ...bound, ...fields }));
-  return {
-    debug: (m, f) => emit("DEBUG", m, f),
-    info: (m, f) => emit("INFO", m, f),
-    warn: (m, f) => emit("WARNING", m, f),
-    error: (m, f) => emit("ERROR", m, f),
-    child: (fields) => createLogger({ ...bound, ...fields }, write)
-  };
-}
-var silentLogger = createLogger({}, () => {
-});
+// ../../packages/shared/dist/json-patch.js
+var MAX_COPIED_BYTES = 4 * 1024 * 1024;
+
+// ../../packages/shared/dist/logo.js
+var LOGO_MAX_BYTES = 256 * 1024;
+
+// ../../packages/shared/dist/plans.js
+var money = (eur, usd = eur) => ({ EUR: eur, USD: usd });
+var MIB = 1024 ** 2;
+var GIB = 1024 ** 3;
+var FREE_FEATURES = ["editor", "api", "library", "profileStandard"];
+var PRO_FEATURES = [...FREE_FEATURES, "webhooks", "archiveAccessible", "facturx"];
+var BUSINESS_FEATURES = [...PRO_FEATURES, "seal", "supportEmail"];
+var ENTERPRISE_FEATURES = [
+  ...BUSINESS_FEATURES,
+  "oidc",
+  "sealOrganization",
+  "sla",
+  "dpa",
+  "supportPriority",
+  "warmProduction"
+];
+var STORAGE_EXTRA = money(0.5);
+var PLANS = {
+  free: {
+    id: "free",
+    price: { kind: "free" },
+    documentOverage: null,
+    aiImportExtra: null,
+    storageExtraPerGib: null,
+    quotas: {
+      documentsPerMonth: 100,
+      rendersPerMinute: 10,
+      pagesPerDay: 200,
+      storageBytes: 500 * MIB,
+      batchMaxItems: 20,
+      batchConcurrency: 1,
+      importsPerDay: 5,
+      aiImportsPerMonth: 0
+    },
+    limits: { members: 3, organizationsPerUser: 1, retentionMaxDays: 30 },
+    features: FREE_FEATURES,
+    contact: false
+  },
+  pro: {
+    id: "pro",
+    price: { kind: "subscription", monthly: money(49), yearly: money(490) },
+    documentOverage: [{ upTo: null, per1000: money(5) }],
+    aiImportExtra: money(1.5),
+    storageExtraPerGib: STORAGE_EXTRA,
+    quotas: {
+      documentsPerMonth: 5e3,
+      rendersPerMinute: 120,
+      pagesPerDay: 1e4,
+      storageBytes: 10 * GIB,
+      batchMaxItems: 500,
+      batchConcurrency: 4,
+      importsPerDay: 50,
+      aiImportsPerMonth: 10
+    },
+    limits: { members: 10, organizationsPerUser: 5, retentionMaxDays: 365 },
+    features: PRO_FEATURES,
+    contact: true
+  },
+  // the plan of the organizations that existed before the plans (the partners, migration 0018): the safeguards of the
+  // former `pro`, so that nothing they did is refused
+  business: {
+    id: "business",
+    price: { kind: "subscription", monthly: money(199), yearly: money(1990) },
+    documentOverage: [{ upTo: null, per1000: money(3) }],
+    aiImportExtra: money(1),
+    storageExtraPerGib: STORAGE_EXTRA,
+    quotas: {
+      documentsPerMonth: 5e4,
+      rendersPerMinute: 600,
+      pagesPerDay: 5e4,
+      storageBytes: 50 * GIB,
+      batchMaxItems: 1e3,
+      batchConcurrency: 8,
+      importsPerDay: 100,
+      aiImportsPerMonth: 50
+    },
+    limits: { members: 25, organizationsPerUser: 10, retentionMaxDays: 3 * 365 },
+    features: BUSINESS_FEATURES,
+    contact: true
+  },
+  enterprise: {
+    id: "enterprise",
+    price: { kind: "quote", fromMonthly: money(490), yearly: money(5880) },
+    // internal grid (elements of a quotation, not on the public page)
+    documentOverage: [
+      { upTo: 1e6, per1000: money(1.5) },
+      { upTo: 5e6, per1000: money(1) },
+      { upTo: null, per1000: money(0.5) }
+      // or on quotation
+    ],
+    aiImportExtra: money(0.6),
+    storageExtraPerGib: STORAGE_EXTRA,
+    quotas: {
+      documentsPerMonth: 2e5,
+      rendersPerMinute: 3e3,
+      pagesPerDay: 1e6,
+      storageBytes: 500 * GIB,
+      batchMaxItems: 1e3,
+      batchConcurrency: 50,
+      importsPerDay: 1e3,
+      aiImportsPerMonth: 300
+    },
+    // 10 years and the leap days, like the lock of the legal hold (LEGAL_RETENTION_DAYS of production)
+    limits: { members: null, organizationsPerUser: 20, retentionMaxDays: 3653 },
+    features: ENTERPRISE_FEATURES,
+    contact: true
+  }
+};
+var ENTERPRISE_OPTIONS = [
+  { id: "certifiedSeal", price: { kind: "monthly", amount: money(100) } },
+  { id: "highAvailability", price: { kind: "monthly", amount: money(150) } },
+  { id: "supportPlus", price: { kind: "monthly", amount: money(300) } },
+  { id: "dedicated", price: { kind: "from", amount: money(1e3) } },
+  { id: "templates", price: { kind: "daily", amount: money(700) } }
+];
+var EURO_COUNTRIES = [
+  ...["AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "ES", "FI", "FR", "GR", "HR", "HU", "IE", "IT", "LT", "LU"],
+  ...["LV", "MT", "NL", "PL", "PT", "RO", "SE", "SI", "SK", "IS", "LI", "NO", "CH", "GB", "AD", "MC", "SM", "VA"],
+  ...["AL", "BA", "ME", "MK", "RS", "XK", "MD", "UA", "GI", "IM", "JE", "GG", "FO", "AX"],
+  ...["GP", "MQ", "GF", "RE", "YT", "PM", "BL", "MF", "NC", "PF", "WF"]
+];
+var COUNTRY_CURRENCY = new Map(EURO_COUNTRIES.map((c) => [c, "EUR"]));
 
 // ../../packages/shared/dist/ulid.js
 var ULID_RE = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
@@ -19945,15 +20058,33 @@ var TableSpec = TableSpecBase.superRefine((spec, ctx) => {
 });
 
 // ../../packages/model/dist/model.js
-var SDM_VERSIONS = ["1.0", "1.1", "1.2"];
+var SDM_VERSIONS = ["1.0", "1.1", "1.2", "1.3"];
 var Ulid = external_exports.string().regex(ULID_RE, "Must be a ULID (26 Crockford base32 characters)");
 var Length = external_exports.string();
 var Expr = external_exports.string();
 var Text = external_exports.string();
-var StrokeSide = external_exports.union([external_exports.string(), external_exports.literal(false)]);
+var Color = external_exports.string();
+var FontFamily = external_exports.string();
+var Lang = external_exports.string();
+var AssetRef = external_exports.string();
+var RESERVED_ROOT = "page";
+var isReservedRoot = (name) => name === RESERVED_ROOT;
+var reservedName = (name) => ({
+  code: "custom",
+  message: `'${name}' is reserved for the page counters (page.number, page.total): choose another name`,
+  params: { reason: "reserved_name", name }
+});
+var Identifier = external_exports.string().superRefine((name, ctx) => {
+  if (isReservedRoot(name))
+    ctx.addIssue(reservedName(name));
+});
+var MasterRef = external_exports.string();
+var IncludeRef = external_exports.string();
+var StrokeLine = external_exports.string();
+var StrokeSide = external_exports.union([StrokeLine, external_exports.literal(false)]);
 var Stroke = external_exports.union([
-  external_exports.string(),
-  // '0.4pt #000000' or '0.4pt' — a single stroke for all sides
+  StrokeLine,
+  // a single stroke for all sides
   external_exports.strictObject({
     top: StrokeSide.optional(),
     right: StrokeSide.optional(),
@@ -19977,12 +20108,12 @@ var VAlign = external_exports.enum(["top", "middle", "bottom"]);
 var LineBox = external_exports.strictObject({ topEdge: Length.optional(), bottomEdge: Length.optional() });
 var Style = external_exports.strictObject({
   extends: external_exports.string().optional(),
-  font: external_exports.string().optional(),
+  font: FontFamily.optional(),
   size: external_exports.number().optional(),
   // pt
   weight: external_exports.union([external_exports.enum(["regular", "bold"]), external_exports.number()]).optional(),
   italic: external_exports.boolean().optional(),
-  color: external_exports.string().optional(),
+  color: Color.optional(),
   underline: external_exports.boolean().optional(),
   strike: external_exports.boolean().optional(),
   tracking: external_exports.number().optional(),
@@ -19997,13 +20128,13 @@ var Style = external_exports.strictObject({
   spaceAfter: Length.optional(),
   indent: Length.optional(),
   // first line indent
-  fill: external_exports.string().optional(),
+  fill: Color.optional(),
   // background color
   stroke: Stroke.optional(),
   // border
   padding: Padding.optional(),
   width: Length.optional(),
-  lang: external_exports.string().optional()
+  lang: Lang.optional()
 });
 var StyleRef = external_exports.union([external_exports.string(), Style]);
 var Run = external_exports.strictObject({
@@ -20011,7 +20142,7 @@ var Run = external_exports.strictObject({
   // may contain {{ expr }} interpolations; '\n' is a line break
   expr: Expr.optional(),
   style: StyleRef.optional(),
-  lang: external_exports.string().optional(),
+  lang: Lang.optional(),
   if: Expr.optional()
   // conditional run
 });
@@ -20026,7 +20157,7 @@ var HAlign = external_exports.enum(["left", "center", "right"]);
 var NodeList = external_exports.lazy(() => external_exports.array(NodeSchema));
 var ChartSeriesSchema = external_exports.strictObject({
   name: external_exports.string().optional(),
-  color: external_exports.string().optional(),
+  color: Color.optional(),
   kind: external_exports.enum(["scatter", "line", "bar"]).optional(),
   data: Expr,
   x: external_exports.string().optional(),
@@ -20061,7 +20192,8 @@ var CellSchema = external_exports.lazy(() => external_exports.union([
     style: StyleRef.optional(),
     align: Align.optional(),
     valign: VAlign.optional(),
-    if: Expr.optional()
+    if: Expr.optional(),
+    meta: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
   })
 ]));
 var TableRowSchema = external_exports.lazy(() => external_exports.strictObject({
@@ -20078,8 +20210,8 @@ var RowLikeSchema = external_exports.lazy(() => external_exports.union([
     type: external_exports.literal("repeat"),
     id: Ulid.optional(),
     over: Expr,
-    as: external_exports.string(),
-    index: external_exports.string().optional(),
+    as: Identifier,
+    index: Identifier.optional(),
     rows: external_exports.array(RowLikeSchema)
   }),
   external_exports.strictObject({
@@ -20135,8 +20267,8 @@ var NodeSchema = external_exports.lazy(() => external_exports.discriminatedUnion
     marker: external_exports.string().optional(),
     items: external_exports.array(external_exports.union([external_exports.string(), NodeList])).optional(),
     source: Expr.optional(),
-    as: external_exports.string().optional(),
-    index: external_exports.string().optional(),
+    as: Identifier.optional(),
+    index: Identifier.optional(),
     itemTemplate: external_exports.union([external_exports.string(), NodeList]).optional(),
     gap: Length.optional(),
     indent: Length.optional()
@@ -20155,8 +20287,8 @@ var NodeSchema = external_exports.lazy(() => external_exports.discriminatedUnion
     type: external_exports.literal("datatable"),
     spec: external_exports.union([Expr, TableSpec]).optional(),
     source: Expr.optional(),
-    as: external_exports.string().optional(),
-    index: external_exports.string().optional(),
+    as: Identifier.optional(),
+    index: Identifier.optional(),
     columns: external_exports.array(TableColumnSchema).optional(),
     rowTemplate: external_exports.array(CellSchema).optional(),
     header: external_exports.array(RowLikeSchema).optional(),
@@ -20166,7 +20298,7 @@ var NodeSchema = external_exports.lazy(() => external_exports.discriminatedUnion
   external_exports.strictObject({
     ...Common,
     type: external_exports.literal("image"),
-    asset: external_exports.string().optional(),
+    asset: AssetRef.optional(),
     expr: Expr.optional(),
     alt: Text.optional(),
     w: Length.optional(),
@@ -20205,7 +20337,7 @@ var NodeSchema = external_exports.lazy(() => external_exports.discriminatedUnion
     ...Common,
     type: external_exports.literal("rule"),
     length: Length.optional(),
-    stroke: external_exports.string().optional(),
+    stroke: StrokeLine.optional(),
     vertical: external_exports.boolean().optional()
   }),
   external_exports.strictObject({ ...Common, type: external_exports.literal("spacer"), h: Length, weak: external_exports.boolean().optional() }),
@@ -20229,7 +20361,7 @@ var NodeSchema = external_exports.lazy(() => external_exports.discriminatedUnion
   external_exports.strictObject({
     ...Common,
     type: external_exports.literal("section"),
-    master: external_exports.string().optional(),
+    master: MasterRef.optional(),
     breakBefore: external_exports.enum(["page", "always", "avoid"]).optional(),
     children: NodeList
   }),
@@ -20261,15 +20393,15 @@ var NodeSchema = external_exports.lazy(() => external_exports.discriminatedUnion
     ...Common,
     type: external_exports.literal("repeat"),
     over: Expr,
-    as: external_exports.string(),
-    index: external_exports.string().optional(),
+    as: Identifier,
+    index: Identifier.optional(),
     children: NodeList,
     separator: NodeList.optional()
   }),
   external_exports.strictObject({
     ...Common,
     type: external_exports.literal("include"),
-    ref: external_exports.string(),
+    ref: IncludeRef,
     data: external_exports.record(external_exports.string(), Expr).optional()
   }),
   external_exports.strictObject({
@@ -20326,7 +20458,7 @@ var Master = external_exports.strictObject({
   orientation: external_exports.enum(["portrait", "landscape"]).optional(),
   margins: Margins.optional(),
   background: external_exports.strictObject({
-    asset: external_exports.string(),
+    asset: AssetRef,
     kind: external_exports.enum(["image", "pdf", "svg"]).optional(),
     page: external_exports.number().optional()
   }).optional(),
@@ -20334,8 +20466,11 @@ var Master = external_exports.strictObject({
   footer: Region.optional(),
   zones: NodeList.optional(),
   flowRegion: external_exports.strictObject({ x: Length, y: Length, w: Length, h: Length }).optional(),
-  style: StyleRef.optional()
+  style: StyleRef.optional(),
   // base text style for pages of this master
+  // free annotations, like nodes (amendment 55): `meta.name` is the readable name of a master created by the import
+  // (« Première page », « Pages suivantes (3 et suivantes) »…); the key stays the identifier the sections refer to
+  meta: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
 });
 var OutputProfile = external_exports.enum(["standard", "archive", "accessible"]);
 var Asset = external_exports.strictObject({
@@ -20353,7 +20488,7 @@ var Limits = external_exports.strictObject({
 });
 var Attachment = external_exports.strictObject({
   name: external_exports.string().min(1),
-  asset: external_exports.string().optional(),
+  asset: AssetRef.optional(),
   expr: Expr.optional(),
   relationship: external_exports.enum(["source", "data", "alternative", "supplement", "unspecified"]).optional(),
   mimeType: external_exports.string().optional(),
@@ -20366,7 +20501,7 @@ var FacturX = external_exports.strictObject({
 var Seal = external_exports.strictObject({
   level: external_exports.enum(["b-t", "b-lta"]).optional(),
   appearance: external_exports.strictObject({
-    asset: external_exports.string(),
+    asset: AssetRef,
     page: external_exports.union([external_exports.enum(["first", "last"]), external_exports.number().int().positive()]).optional(),
     // default: last
     x: Length,
@@ -20382,7 +20517,16 @@ var Meta = external_exports.strictObject({
   // amendment 16: document title (dc:title, PDF/UA, Factur-X)
   version: external_exports.union([external_exports.number(), external_exports.string()]),
   sdm: external_exports.enum(SDM_VERSIONS),
-  locale: external_exports.string().optional(),
+  locale: Lang.optional(),
+  // amendment 42: IANA time zone in which the `date` filter shows instants (default Europe/Paris)
+  timeZone: external_exports.string().refine((tz) => {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: tz });
+      return true;
+    } catch {
+      return false;
+    }
+  }, "Must be an IANA time zone (Europe/Paris)").optional(),
   engine: external_exports.strictObject({ name: external_exports.string(), version: external_exports.string() }).optional(),
   outputProfile: OutputProfile.optional(),
   limits: Limits.optional(),
@@ -20390,6 +20534,48 @@ var Meta = external_exports.strictObject({
   // organization (legal hold); absent = the retention of the organization applies
   retention: external_exports.enum(["legal"]).optional(),
   notes: external_exports.string().optional()
+});
+var ImportMeta = external_exports.looseObject({
+  page: external_exports.number().int().positive(),
+  // page of the source PDF
+  bbox: external_exports.tuple([external_exports.number(), external_exports.number(), external_exports.number(), external_exports.number()]),
+  // source box in mm from the top left [x0, y0, x1, y1]
+  kind: external_exports.enum(["text", "cell", "table", "fill", "ruling", "image", "patch"]),
+  // `flow` = level 3 reconstruction (amendment 52); `background` for every page of a scan read by OCR (amendment 50)
+  mode: external_exports.enum(["flow", "zones", "background"]),
+  confidence: external_exports.number().min(0).max(1),
+  // of the classification: a variable for a candidate, the detection otherwise
+  rules: external_exports.array(external_exports.string()).optional(),
+  // rule hints (date, amount, value_of_label…) or table detection method
+  variable: external_exports.strictObject({
+    path: external_exports.string(),
+    // safe or suspect as imported; confirmed or rejected by the review of the editor (amendment 51): a rejected
+    // candidate shows its source text again (`sample`), and may be restored until the end of the review
+    status: external_exports.enum(["safe", "suspect", "confirmed", "rejected"]),
+    sample: external_exports.string(),
+    // rules on the text, comparison of the exemplars of a batch, LLM pass (amendment 50), the author (review)
+    sources: external_exports.array(external_exports.enum(["rule", "exemplar", "llm", "user"])).optional(),
+    // type chosen by the review: the expression formats the typed value of the samples as the source showed it
+    type: external_exports.enum(["text", "number", "amount", "date"]).optional(),
+    // expression shown before a rejection, given back if the candidate is restored
+    expr: external_exports.string().optional()
+  }).optional(),
+  fontFallback: external_exports.strictObject({ from: external_exports.string(), to: external_exports.string(), metricCompatible: external_exports.boolean() }).optional(),
+  patch: Ulid.optional(),
+  // background mode: white patch hiding the source text under this zone
+  patchFor: Ulid.optional(),
+  // background mode: the text zone this patch belongs to
+  opacity: external_exports.number().min(0).max(1).optional(),
+  // fill opacity read from the source (amendment 32)
+  rows: external_exports.number().int().optional(),
+  cols: external_exports.number().int().optional(),
+  ocr: external_exports.number().min(0).max(100).optional(),
+  // text read by OCR: mean confidence of Tesseract (amendment 50)
+  collection: external_exports.string().optional(),
+  // table turned into a repetition over this collection by the LLM pass
+  // flow mode (amendment 53): source extent of the text of a paragraph, from the cap height of its first line to its
+  // last baseline (mm); the review places the tint of a candidate relative to it on the rendered paragraph
+  textBox: external_exports.tuple([external_exports.number(), external_exports.number(), external_exports.number(), external_exports.number()]).optional()
 });
 var TemplateBase = external_exports.strictObject({
   meta: Meta,
@@ -20513,6 +20699,11 @@ var Template = TemplateBase.superRefine((tpl, ctx) => {
         path: [...path.split("."), "ref"],
         message: `include '${n.ref}' is not declared in template.includes`
       });
+    if (n.type === "include") {
+      for (const key of Object.keys(n.data ?? {}))
+        if (isReservedRoot(key))
+          ctx.addIssue({ ...reservedName(key), path: [...path.split("."), "data", key] });
+    }
     if (n.type === "section" && n.master && !tpl.masters[n.master])
       ctx.addIssue({
         code: "custom",
@@ -20522,55 +20713,391 @@ var Template = TemplateBase.superRefine((tpl, ctx) => {
   });
   if (Object.keys(tpl.masters).length === 0)
     ctx.addIssue({ code: "custom", path: ["masters"], message: "At least one master is required" });
-  for (const issue2 of profileIssues(tpl, tpl.meta.outputProfile ?? "standard"))
-    ctx.addIssue({ code: "custom", path: issue2.path.split("."), message: issue2.message });
 });
-function profileIssues(tpl, profile) {
-  const issues = [];
-  const pdfa = profile !== "standard";
-  const isPdfAsset = (hash2) => hash2 != null && tpl.assets?.[hash2]?.kind === "pdf";
-  walkNodes(tpl, (n, path) => {
-    if (profile === "accessible" && (n.type === "image" || n.type === "chart" || n.type === "figure" || n.type === "barcode" || n.type === "math") && !n.alt)
-      issues.push({
-        path: `${path}.alt`,
-        message: `${n.type} needs an \`alt\` text in the accessible profile (amendment 15)`
-      });
-    if (pdfa && n.type === "image" && isPdfAsset(n.asset))
-      issues.push({
-        path: `${path}.asset`,
-        message: `a PDF page cannot be embedded in the ${profile} profile (PDF/A, Typst 0.15)`
-      });
-  });
-  for (const [name, m] of Object.entries(tpl.masters))
-    if (pdfa && m.background && (m.background.kind === "pdf" || isPdfAsset(m.background.asset)))
-      issues.push({
-        path: `masters.${name}.background`,
-        message: `a PDF page background cannot be embedded in the ${profile} profile (PDF/A, Typst 0.15)`
-      });
-  if (tpl.facturx && !pdfa)
-    issues.push({ path: "facturx", message: "Factur-X needs the archive or accessible profile (PDF/A-3)" });
-  const appearance = tpl.seal?.appearance;
-  if (appearance) {
-    if (profile === "accessible")
-      issues.push({
-        path: "seal.appearance",
-        message: "a visible seal is not allowed in the accessible profile (PDF/UA, amendment 18)"
-      });
-    if (!isPdfAsset(appearance.asset))
-      issues.push({
-        path: "seal.appearance.asset",
-        message: "the seal appearance must be a declared asset of kind pdf (a page rendered by Typst)"
-      });
+
+// ../../packages/model/dist/catalog.js
+var l = (fr, en) => ({ fr, en });
+var PROPERTY_LABELS = {
+  id: l("Identifiant", "Identifier"),
+  if: l("Afficher si", "Show if"),
+  style: l("Style", "Style"),
+  meta: l("Annotations", "Annotations"),
+  runs: l("Texte", "Text"),
+  align: l("Alignement", "Alignment"),
+  valign: l("Alignement vertical", "Vertical alignment"),
+  spacing: l("Espace apr\xE8s", "Space after"),
+  orphans: l("Lignes seules en bas de page (min.)", "Orphan lines (min.)"),
+  widows: l("Lignes seules en haut de page (min.)", "Widow lines (min.)"),
+  keepWithNext: l("Garder avec le suivant", "Keep with next"),
+  level: l("Niveau", "Level"),
+  numbering: l("Num\xE9rotation", "Numbering"),
+  ordered: l("Liste num\xE9rot\xE9e", "Numbered list"),
+  marker: l("Puce", "Bullet"),
+  items: l("\xC9l\xE9ments", "Items"),
+  source: l("Liste de donn\xE9es", "Data list"),
+  as: l("Nom de chaque \xE9l\xE9ment", "Name of each item"),
+  index: l("Nom du rang", "Name of the position"),
+  itemTemplate: l("Mod\xE8le d\u2019\xE9l\xE9ment", "Item template"),
+  gap: l("Espacement", "Gap"),
+  indent: l("Retrait", "Indent"),
+  columns: l("Colonnes", "Columns"),
+  header: l("En-t\xEAte", "Header"),
+  rows: l("Lignes", "Rows"),
+  footer: l("Pied", "Footer"),
+  breakable: l("Peut \xEAtre coup\xE9 entre deux pages", "Can break across pages"),
+  stroke: l("Bordure", "Border"),
+  inset: l("Marge int\xE9rieure des cellules", "Cell padding"),
+  headerStyle: l("Style de l\u2019en-t\xEAte", "Header style"),
+  rowStyle: l("Style des lignes", "Row style"),
+  rowBreak: l("Coupure des lignes", "Row breaking"),
+  rowHeight: l("Hauteur des lignes", "Row height"),
+  width: l("Largeur", "Width"),
+  spec: l("Tableau fourni par les donn\xE9es", "Table provided by the data"),
+  rowTemplate: l("Cellules de chaque ligne", "Cells of each row"),
+  emptyText: l("Texte si aucune ligne", "Text when empty"),
+  asset: l("Fichier", "File"),
+  expr: l("Image fournie par les donn\xE9es", "Image provided by the data"),
+  alt: l("Texte alternatif", "Alternative text"),
+  w: l("Largeur", "Width"),
+  h: l("Hauteur", "Height"),
+  fit: l("Ajustement", "Fit"),
+  value: l("Valeur", "Value"),
+  format: l("Format", "Format"),
+  src: l("Formule", "Formula"),
+  display: l("Formule centr\xE9e sur sa ligne", "Display formula"),
+  length: l("Longueur", "Length"),
+  vertical: l("Vertical", "Vertical"),
+  weak: l("Supprim\xE9 en haut de page", "Dropped at the top of a page"),
+  children: l("Contenu", "Content"),
+  widths: l("Largeurs des colonnes", "Column widths"),
+  shrink: l("Largeur du contenu", "Fit content width"),
+  keepTogether: l("Ne pas couper", "Keep together"),
+  minSpaceBefore: l("Saut de page si moins de", "Page break if less than"),
+  master: l("Gabarit de page", "Page template"),
+  breakBefore: l("Saut avant", "Break before"),
+  x: l("Position horizontale", "Horizontal position"),
+  y: l("Position verticale", "Vertical position"),
+  anchor: l("Ancre", "Anchor"),
+  clip: l("Couper ce qui d\xE9passe", "Clip overflow"),
+  pages: l("Pages", "Pages"),
+  test: l("Condition", "Condition"),
+  then: l("Si vrai", "If true"),
+  else: l("Sinon", "Otherwise"),
+  over: l("R\xE9p\xE9ter pour chaque \xE9l\xE9ment de", "Repeat for each item of"),
+  separator: l("S\xE9parateur", "Separator"),
+  ref: l("Sous-template", "Sub-template"),
+  data: l("Donn\xE9es transmises", "Data passed"),
+  engine: l("Moteur", "Engine"),
+  code: l("Code Typst", "Typst code"),
+  inputs: l("Entr\xE9es", "Inputs")
+};
+var STYLE_LABELS = {
+  extends: l("H\xE9rite de", "Based on"),
+  font: l("Police", "Font"),
+  size: l("Taille (pt)", "Size (pt)"),
+  weight: l("Graisse", "Weight"),
+  italic: l("Italique", "Italic"),
+  color: l("Couleur du texte", "Text color"),
+  underline: l("Soulign\xE9", "Underline"),
+  strike: l("Barr\xE9", "Strikethrough"),
+  tracking: l("Espacement des lettres (pt)", "Letter spacing (pt)"),
+  align: l("Alignement", "Alignment"),
+  valign: l("Alignement vertical", "Vertical alignment"),
+  leading: l("Interligne", "Line spacing"),
+  lineBox: l("Bo\xEEte de ligne", "Line box"),
+  spaceBefore: l("Espace avant", "Space before"),
+  spaceAfter: l("Espace apr\xE8s", "Space after"),
+  indent: l("Retrait de premi\xE8re ligne", "First line indent"),
+  fill: l("Couleur de fond", "Background color"),
+  stroke: l("Bordure", "Border"),
+  padding: l("Marge int\xE9rieure", "Padding"),
+  width: l("Largeur", "Width"),
+  lang: l("Langue", "Language")
+};
+var MASTER_LABELS = {
+  size: l("Format de page", "Page size"),
+  orientation: l("Orientation", "Orientation"),
+  margins: l("Marges", "Margins"),
+  background: l("Fond de page", "Page background"),
+  header: l("En-t\xEAte", "Header"),
+  footer: l("Pied de page", "Footer"),
+  zones: l("Zones fixes", "Fixed zones"),
+  flowRegion: l("Zone du texte courant", "Body text area"),
+  style: l("Style de base", "Base style")
+};
+var REGION_LABELS = {
+  children: l("Contenu", "Content"),
+  ascent: l("Distance au corps", "Distance to the body"),
+  descent: l("Distance au corps", "Distance to the body"),
+  y: l("Position depuis le haut de page", "Position from the page top"),
+  reserve: l("R\xE9server sa hauteur", "Reserve its height")
+};
+var META_LABELS = {
+  id: l("Identifiant", "Identifier"),
+  name: l("Nom", "Name"),
+  title: l("Titre du document", "Document title"),
+  version: l("Version", "Version"),
+  sdm: l("Version du mod\xE8le", "Model version"),
+  locale: l("Langue et pays", "Locale"),
+  timeZone: l("Fuseau horaire", "Time zone"),
+  engine: l("Moteur", "Engine"),
+  outputProfile: l("Profil de sortie", "Output profile"),
+  limits: l("Limites", "Limits"),
+  retention: l("Conservation", "Retention"),
+  notes: l("Notes", "Notes")
+};
+var NODES = {
+  paragraph: {
+    label: l("Paragraphe", "Paragraph"),
+    description: l("Texte avec variables et mise en forme.", "Text with variables and formatting."),
+    category: "text",
+    icon: "i-lucide-pilcrow",
+    create: { type: "paragraph", runs: [""] },
+    advanced: ["orphans", "widows"]
+  },
+  heading: {
+    label: l("Titre", "Heading"),
+    description: l("Titre de section, gard\xE9 avec ce qui suit.", "Section heading, kept with what follows."),
+    category: "text",
+    icon: "i-lucide-heading",
+    create: { type: "heading", level: 2, runs: ["Titre"] },
+    defaults: { keepWithNext: true }
+  },
+  list: {
+    label: l("Liste", "List"),
+    description: l("Liste \xE0 puces ou num\xE9rot\xE9e, saisie ou tir\xE9e des donn\xE9es.", "Bulleted or numbered list, typed or from the data."),
+    category: "text",
+    icon: "i-lucide-list",
+    create: { type: "list", items: ["\xC9l\xE9ment"] },
+    defaults: { ordered: false, as: "item" },
+    editors: { items: "json" }
+  },
+  table: {
+    label: l("Tableau", "Table"),
+    description: l("Tableau saisi : colonnes, lignes, fusion de cellules.", "Typed table: columns, rows, merged cells."),
+    category: "table",
+    icon: "i-lucide-table",
+    create: { type: "table", columns: [{ w: "1fr" }, { w: "1fr" }], rows: [["", ""]] },
+    defaults: { rowBreak: "avoid", inset: { x: "1.5mm", y: "1mm" } },
+    advanced: ["breakable"]
+  },
+  datatable: {
+    label: l("Tableau de donn\xE9es", "Data table"),
+    description: l("Une ligne par \xE9l\xE9ment d\u2019une liste des donn\xE9es.", "One row per item of a data list."),
+    category: "table",
+    icon: "i-lucide-sheet",
+    create: {
+      type: "datatable",
+      source: "items",
+      as: "row",
+      columns: [{ w: "1fr", header: "Colonne" }],
+      rowTemplate: [{ expr: "row" }]
+    },
+    defaults: { as: "row", rowBreak: "avoid", inset: { x: "1.5mm", y: "1mm" } },
+    labels: { header: l("Lignes d\u2019en-t\xEAte suppl\xE9mentaires", "Extra header rows") }
+  },
+  image: {
+    label: l("Image", "Image"),
+    description: l("Image du template ou fournie par les donn\xE9es (signature).", "Image of the template or provided by the data (signature)."),
+    category: "media",
+    icon: "i-lucide-image",
+    create: { type: "image", w: "40mm" },
+    defaults: { fit: "contain" }
+  },
+  chart: {
+    label: l("Graphique", "Chart"),
+    description: l("Courbe, nuage de points ou histogramme tir\xE9 des donn\xE9es.", "Line, scatter or bar chart from the data."),
+    category: "media",
+    icon: "i-lucide-chart-line",
+    create: {
+      type: "chart",
+      spec: { kind: "line", series: [{ data: "points", x: "it.x", y: "it.y" }] },
+      h: "50mm"
+    },
+    defaults: { w: "100%" },
+    labels: { spec: l("Graphique", "Chart"), type: l("Type", "Type") }
+  },
+  figure: {
+    aliasOf: "chart",
+    label: l("Graphique", "Chart"),
+    description: l("Autre nom du graphique.", "Other name of the chart."),
+    category: "media",
+    icon: "i-lucide-chart-line",
+    create: {
+      type: "figure",
+      spec: { kind: "line", series: [{ data: "points", x: "it.x", y: "it.y" }] },
+      h: "50mm"
+    },
+    defaults: { w: "100%" },
+    labels: { spec: l("Graphique", "Chart"), type: l("Type", "Type") }
+  },
+  barcode: {
+    label: l("Code-barres", "Barcode"),
+    description: l("QR code, Code 128 ou EAN-13.", "QR code, Code 128 or EAN-13."),
+    category: "media",
+    icon: "i-lucide-qr-code",
+    create: { type: "barcode", format: "qr", value: "'https://example.com'", w: "25mm" },
+    defaults: { w: "30mm" },
+    labels: { value: l("Contenu (expression)", "Content (expression)") }
+  },
+  math: {
+    label: l("Formule", "Formula"),
+    description: l("Formule math\xE9matique.", "Mathematical formula."),
+    category: "media",
+    icon: "i-lucide-sigma",
+    create: { type: "math", src: "x^2", alt: "x au carr\xE9" },
+    defaults: { display: true }
+  },
+  rule: {
+    label: l("Filet", "Rule"),
+    description: l("Trait horizontal ou vertical.", "Horizontal or vertical line."),
+    category: "layout",
+    icon: "i-lucide-minus",
+    create: { type: "rule" },
+    defaults: { length: "100%", stroke: "0.5pt #000000" },
+    labels: { stroke: l("Trait", "Line") }
+  },
+  spacer: {
+    label: l("Espace", "Spacer"),
+    description: l("Espace vertical.", "Vertical space."),
+    category: "layout",
+    icon: "i-lucide-move-vertical",
+    create: { type: "spacer", h: "5mm" }
+  },
+  row: {
+    label: l("Colonnes", "Columns"),
+    description: l("Blocs c\xF4te \xE0 c\xF4te, jamais coup\xE9s.", "Blocks side by side, never split."),
+    category: "layout",
+    icon: "i-lucide-columns-2",
+    create: { type: "row", children: [] },
+    defaults: { gap: "0pt" },
+    labels: { type: l("Type", "Type") }
+  },
+  columns: {
+    aliasOf: "row",
+    label: l("Colonnes", "Columns"),
+    description: l("Autre nom des colonnes.", "Other name of the columns."),
+    category: "layout",
+    icon: "i-lucide-columns-2",
+    create: { type: "columns", children: [] },
+    defaults: { gap: "0pt" },
+    labels: { type: l("Type", "Type") }
+  },
+  group: {
+    label: l("Bloc ins\xE9cable", "Keep-together block"),
+    description: l("Garde son contenu sur une m\xEAme page.", "Keeps its content on one page."),
+    category: "layout",
+    icon: "i-lucide-group",
+    create: { type: "group", children: [] },
+    defaults: { keepTogether: true, width: "100%" }
+  },
+  section: {
+    label: l("Section", "Section"),
+    description: l("Partie du document, avec saut de page et gabarit propres.", "Part of the document, with its own page break and template."),
+    category: "layout",
+    icon: "i-lucide-book-open",
+    create: { type: "section", breakBefore: "page", children: [] }
+  },
+  pagebreak: {
+    label: l("Saut de page", "Page break"),
+    description: l("Commence une nouvelle page.", "Starts a new page."),
+    category: "layout",
+    icon: "i-lucide-file-plus",
+    create: { type: "pagebreak" }
+  },
+  place: {
+    label: l("Bloc positionn\xE9", "Positioned block"),
+    description: l("Bloc plac\xE9 \xE0 une position fixe de la page courante.", "Block at a fixed position of the current page."),
+    category: "layout",
+    icon: "i-lucide-move",
+    create: { type: "place", x: "20mm", y: "20mm", w: "60mm", children: [] },
+    defaults: { clip: false }
+  },
+  zone: {
+    label: l("Zone fixe", "Fixed zone"),
+    description: l("Cadre \xE0 position fixe sur les pages d\u2019un gabarit.", "Frame at a fixed position on the pages of a template."),
+    category: "layout",
+    icon: "i-lucide-square-dashed",
+    create: { type: "zone", x: "20mm", y: "20mm", w: "60mm", h: "20mm", children: [] },
+    defaults: { clip: true, pages: "all" }
+  },
+  if: {
+    label: l("Condition", "Condition"),
+    description: l("Affiche un contenu ou un autre selon les donn\xE9es.", "Shows one content or another depending on the data."),
+    category: "logic",
+    icon: "i-lucide-split",
+    create: { type: "if", test: "true", then: [] }
+  },
+  repeat: {
+    label: l("R\xE9p\xE9tition", "Repeat"),
+    description: l("R\xE9p\xE8te un contenu pour chaque \xE9l\xE9ment d\u2019une liste.", "Repeats a content for each item of a list."),
+    category: "logic",
+    icon: "i-lucide-repeat",
+    create: { type: "repeat", over: "items", as: "item", children: [] }
+  },
+  include: {
+    label: l("Sous-template", "Sub-template"),
+    description: l("Ins\xE8re un autre template publi\xE9.", "Inserts another published template."),
+    category: "logic",
+    icon: "i-lucide-file-input",
+    create: { type: "include", ref: "" }
+  },
+  raw: {
+    label: l("Code Typst", "Typst code"),
+    description: l("Code du moteur, r\xE9serv\xE9 aux experts et d\xE9sactiv\xE9 par d\xE9faut.", "Engine code, for experts and disabled by default."),
+    category: "expert",
+    icon: "i-lucide-code",
+    create: { type: "raw", engine: "typst", code: "" },
+    editors: { code: "code" }
   }
-  return issues;
-}
+};
+var CATEGORIES = [
+  { id: "text", label: l("Texte", "Text"), icon: "i-lucide-type" },
+  { id: "table", label: l("Tableaux", "Tables"), icon: "i-lucide-table" },
+  { id: "media", label: l("Images et graphiques", "Images and charts"), icon: "i-lucide-image" },
+  { id: "layout", label: l("Mise en page", "Layout"), icon: "i-lucide-layout-template" },
+  { id: "logic", label: l("Donn\xE9es et logique", "Data and logic"), icon: "i-lucide-braces" },
+  { id: "expert", label: l("Expert", "Expert"), icon: "i-lucide-terminal" }
+];
 
 // ../../packages/model/dist/ids.js
 var NODE_TYPE_SET = new Set(NODE_TYPES);
 
 // ../../packages/model/dist/index.js
-function zodIssues(error62) {
-  return error62.issues.map((i) => ({ path: i.path.map(String).join("."), message: i.message }));
+function zodIssueParams(issue2) {
+  const params = {};
+  const raw = issue2;
+  for (const k of ["expected", "origin", "format", "minimum", "maximum", "inclusive", "divisor", "pattern"]) {
+    const v = raw[k];
+    if (typeof v === "string" || typeof v === "boolean")
+      params[k] = v;
+    else if (typeof v === "number" || typeof v === "bigint")
+      params[k] = Number(v);
+  }
+  for (const k of ["values", "keys"]) {
+    const v = raw[k];
+    if (Array.isArray(v))
+      params[k] = v.map(String).join(", ");
+  }
+  return params;
+}
+function zodIssues(error62, prefix = "model") {
+  return error62.issues.map((i) => {
+    const params = zodIssueParams(i);
+    let code2 = i.code;
+    if (i.code === "custom" && typeof i.params?.reason === "string") {
+      code2 = i.params.reason;
+      for (const [k, v] of Object.entries(i.params))
+        if (k !== "reason" && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"))
+          params[k] = v;
+    }
+    return {
+      path: i.path.map(String).join("."),
+      message: i.message,
+      code: `${prefix}.${code2}`,
+      ...Object.keys(params).length ? { params } : {}
+    };
+  });
 }
 function parseTemplate(raw, source = "template") {
   const r = Template.safeParse(raw);
@@ -20581,6 +21108,30 @@ function parseTemplate(raw, source = "template") {
 var jsonSchemaOptions = { target: "draft-2020-12", unrepresentable: "any", cycles: "ref" };
 var templateJsonSchema = external_exports.toJSONSchema(Template, jsonSchemaOptions);
 var tableSpecJsonSchema = external_exports.toJSONSchema(TableSpec, jsonSchemaOptions);
+
+// ../../packages/shared/dist/canonical.js
+function canonicalize(value) {
+  if (value === null || typeof value !== "object")
+    return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value))
+    return `[${value.map(canonicalize).join(",")}]`;
+  const entries = Object.entries(value).filter(([, v]) => v !== void 0).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalize(v)}`).join(",")}}`;
+}
+
+// ../../packages/shared/dist/log.js
+function createLogger(bound = {}, write = (l2) => console.log(l2)) {
+  const emit = (severity, message, fields) => write(JSON.stringify({ severity, message, time: (/* @__PURE__ */ new Date()).toISOString(), ...bound, ...fields }));
+  return {
+    debug: (m, f) => emit("DEBUG", m, f),
+    info: (m, f) => emit("INFO", m, f),
+    warn: (m, f) => emit("WARNING", m, f),
+    error: (m, f) => emit("ERROR", m, f),
+    child: (fields) => createLogger({ ...bound, ...fields }, write)
+  };
+}
+var silentLogger = createLogger({}, () => {
+});
 
 // ../cli/dist/config.js
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -20769,6 +21320,11 @@ var USAGE = `sculdoc \u2014 templates as code and renders through the Sculdoc AP
   sculdoc render <template> (--data <file> | --sample <name>) [--version <n>] [--profile standard|archive|accessible]
                  [--seal [--seal-level b-t|b-lta]] [--out <file.pdf>] [--json]
   sculdoc document <id> [--out <file.pdf>]               download a stored document through its signed URL
+  sculdoc import <file.pdf>\u2026 [--batch [--clusters reject|largest]] [--ocr] [--llm|--no-llm]
+                 [--mode flow|zones|background] [--profile standard|archive|accessible] [--name <template name>]
+                 [--folder <folder id>] [--no-wait] [--timeout <seconds>] [--json]
+                                                         import a PDF (or, with --batch, 2 to 50 exemplars of one model)
+                                                         as a new template (draft to review), print the report
   sculdoc sdk generate --template <slug>@<n>[,\u2026] --lang ${LANGUAGES.join("|")}[,\u2026] --out <dir> [--name <package>]
 
 --json prints the result of validate, push, publish, sync and check as JSON (other output on stderr).
@@ -21079,6 +21635,116 @@ async function render(args, io) {
     io.out(`render ${String(render2.id)}: ${String(render2.pages)} page(s), ${String(render2.size)} bytes, profile ${String(render2.profile)}, sha256 ${String(render2.pdfSha256)}${values.out ? ` \u2192 ${values.out}` : ""}`);
   return 0;
 }
+var pause = (ms) => new Promise((r) => setTimeout(r, ms));
+async function importPdf(args, io) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      mode: { type: "string" },
+      profile: { type: "string" },
+      name: { type: "string" },
+      folder: { type: "string" },
+      batch: { type: "boolean" },
+      clusters: { type: "string" },
+      ocr: { type: "boolean" },
+      llm: { type: "boolean" },
+      "no-llm": { type: "boolean" },
+      "no-wait": { type: "boolean" },
+      timeout: { type: "string" },
+      json: { type: "boolean" }
+    }
+  });
+  if (!positionals.length)
+    throw new UsageError("usage: sculdoc import <file.pdf>\u2026 [--batch] [--ocr] [--llm] [--mode flow|zones|background]");
+  if (positionals.length > 1 && !values.batch)
+    throw new UsageError("several files are the exemplars of one model: add --batch (2 to 50 files)");
+  if (values.batch && (positionals.length < 2 || positionals.length > 50))
+    throw new UsageError("--batch takes 2 to 50 exemplars of one model");
+  if (values.clusters && !["reject", "largest"].includes(values.clusters))
+    throw new UsageError("--clusters reject|largest");
+  const paths = positionals.map((file2) => {
+    const path = resolve2(io.cwd, file2);
+    if (!existsSync2(path))
+      throw new UsageError(`no file ${file2}`);
+    return path;
+  });
+  const a = api(io);
+  const uploads = [];
+  for (const path of paths) {
+    const upload = await a.json("POST", "/imports/uploads");
+    const put = await io.fetch(upload.url, {
+      method: upload.method,
+      headers: upload.headers,
+      body: readFileSync3(path)
+    });
+    if (!put.ok)
+      throw new Error(`upload of ${basename2(path)} failed: ${put.status} ${await put.text()}`);
+    uploads.push({ upload: upload.uploadId, fileName: basename2(path) });
+  }
+  const [first] = uploads;
+  let imp = await a.json("POST", "/imports", {
+    ...values.batch ? { uploads } : { upload: first?.upload, fileName: first?.fileName },
+    ...values.mode ? { mode: values.mode } : {},
+    ...values.profile ? { profile: values.profile } : {},
+    ...values.name ? { templateName: values.name } : {},
+    ...values.folder ? { folderId: values.folder } : {},
+    ...values.clusters ? { clusters: values.clusters } : {},
+    ...values.ocr ? { ocr: true } : {},
+    ...values.llm ? { llm: true } : values["no-llm"] ? { llm: false } : {}
+  });
+  io.err(`import ${String(imp.id)} (${String(imp.mode)}${values.batch ? `, ${uploads.length} exemplars` : ""}) accepted`);
+  if (!values["no-wait"]) {
+    const deadline = Date.now() + Number(values.timeout ?? 600) * 1e3;
+    let delay = 500;
+    while (imp.status === "queued" || imp.status === "running") {
+      if (Date.now() > deadline) {
+        io.err(`import ${String(imp.id)} still ${String(imp.status)}: sculdoc import is waiting no longer`);
+        return 1;
+      }
+      await pause(delay);
+      delay = Math.min(delay * 2, 5e3);
+      imp = await a.json("GET", `/imports/${String(imp.id)}`);
+    }
+  }
+  if (values.json) {
+    io.out(JSON.stringify(imp, null, "	"));
+    return imp.status === "failed" ? 1 : 0;
+  }
+  if (imp.status === "failed") {
+    const e = isRecord3(imp.error) ? imp.error : {};
+    io.err(`\u2717 import ${String(imp.id)} failed: ${String(e.code)}: ${String(e.message)}`);
+    return 1;
+  }
+  if (imp.status !== "succeeded") {
+    io.out(`import ${String(imp.id)}: ${String(imp.status)}`);
+    return 0;
+  }
+  const report = isRecord3(imp.report) ? imp.report : {};
+  const c = isRecord3(imp.candidates) ? imp.candidates : {};
+  const tables = Array.isArray(report.tables) ? report.tables.length : 0;
+  io.out(`import ${String(imp.id)}: template ${String(imp.templateId)} "${String(imp.templateName)}", ${String(imp.pages)} page(s), ${String(report.blocks)} blocks, ${tables} table(s), ${String(c.total)} candidate(s) (${String(c.safe)} safe, ${String(c.suspect)} to confirm)`);
+  const batch = isRecord3(report.batch) ? report.batch : void 0;
+  if (batch) {
+    const conditionals = Array.isArray(batch.conditionals) ? batch.conditionals.length : 0;
+    io.out(`batch: ${String(batch.exemplars)} exemplars, reference ${String(batch.reference)}, one sample each, ${conditionals} conditional block(s) proposed`);
+  }
+  const ocr = isRecord3(report.ocr) ? report.ocr : void 0;
+  if (ocr && Array.isArray(ocr.pages) && ocr.pages.length)
+    io.out(`ocr: ${ocr.pages.length} page(s), ${String(ocr.words)} words, confidence ${String(ocr.meanConfidence)}`);
+  const llm = isRecord3(report.llm) ? report.llm : void 0;
+  if (llm)
+    io.out(llm.status === "applied" ? (
+      // an AI import; its cost is shown to platform administrators only (C-164)
+      `llm: ${String(llm.model)}, ${String(llm.renamed)} variable(s) named, ${String(llm.tablesConverted)} table(s) repeated, ${String(llm.inputTokens)}+${String(llm.outputTokens)} tokens${typeof llm.costUsd === "number" ? `, ${llm.costUsd.toFixed(4)} $` : ""}`
+    ) : `llm: ${String(llm.status)}${llm.reason ? ` (${String(llm.reason)})` : ""}`);
+  for (const w of Array.isArray(imp.warnings) ? imp.warnings.filter(isRecord3) : [])
+    io.err(`! ${String(w.code)}: ${String(w.message)}`);
+  const links = isRecord3(imp.links) ? imp.links : {};
+  if (links.draft)
+    io.out(`draft: ${String(links.draft)}`);
+  return 0;
+}
 async function document(args, io) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { out: { type: "string" } } });
   const [id] = positionals;
@@ -21093,7 +21759,7 @@ async function document(args, io) {
   io.out(`${out} (sha256 ${d.sha256})`);
   return 0;
 }
-var isLanguage = (s) => LANGUAGES.some((l) => l === s);
+var isLanguage = (s) => LANGUAGES.some((l2) => l2 === s);
 async function sdk(sub, args, io) {
   if (sub !== "generate")
     throw new UsageError("usage: sculdoc sdk generate \u2026");
@@ -21108,8 +21774,8 @@ async function sdk(sub, args, io) {
   });
   if (!values.template || !values.out)
     throw new UsageError("--template <slug>@<n>[,\u2026] and --out <dir> are required");
-  const langs = (values.lang ?? "typescript").split(",").map((l) => l === "ts" ? "typescript" : l === "cs" ? "csharp" : l);
-  const unknown2 = langs.filter((l) => !isLanguage(l));
+  const langs = (values.lang ?? "typescript").split(",").map((l2) => l2 === "ts" ? "typescript" : l2 === "cs" ? "csharp" : l2);
+  const unknown2 = langs.filter((l2) => !isLanguage(l2));
   if (unknown2.length)
     throw new UsageError(`unknown language(s): ${unknown2.join(", ")} (${LANGUAGES.join(", ")})`);
   const { generateSdk } = await import("@sculdoc/sdk-gen");
@@ -21160,6 +21826,8 @@ async function run(argv, io) {
         return await render(argv.slice(1), io);
       case "document":
         return await document(argv.slice(1), io);
+      case "import":
+        return await importPdf(argv.slice(1), io);
       case "sdk":
         return await sdk(sub, rest, io);
       case void 0:
@@ -21217,8 +21885,8 @@ function summary(rt, markdown) {
 async function cli(rt, argv, credentials) {
   const lines = [];
   const io = {
-    out: (l) => lines.push(l),
-    err: (l) => rt.log(l),
+    out: (l2) => lines.push(l2),
+    err: (l2) => rt.log(l2),
     fetch: rt.fetch,
     env: { ...rt.env, SCULDOC_URL: credentials.url, SCULDOC_API_KEY: credentials.key },
     cwd: rt.cwd
@@ -21236,7 +21904,7 @@ async function cli(rt, argv, credentials) {
   try {
     result = lines.length ? JSON.parse(lines.join("\n")) : void 0;
   } catch {
-    for (const l of lines) rt.log(l);
+    for (const l2 of lines) rt.log(l2);
   }
   return { code: code2, result };
 }
