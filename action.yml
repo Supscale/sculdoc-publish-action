@@ -3,7 +3,7 @@ description: Templates as code — validate, diff and publish the Sculdoc templa
 author: Supscale
 branding:
     icon: file-text
-    color: blue
+    color: purple
 inputs:
     api-url:
         description: Origin of the Sculdoc API (without /v1), e.g. https://api.sculdoc.example
@@ -20,7 +20,7 @@ inputs:
         required: false
         default: 'true'
     changelog:
-        description: Changelog of the publication (default `Publication depuis le commit <sha>`)
+        description: Changelog of the publication (default `Published from commit <sha>`)
         required: false
         default: ''
     against:
