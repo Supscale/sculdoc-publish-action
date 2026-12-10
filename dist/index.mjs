@@ -27124,8 +27124,8 @@ var envToken = (value) => ({
   user: { id: "", email: "", name: "" }
 });
 function loadCredentials(env = process.env) {
-  if (env.SCULDOC_URL && (env.SCULDOC_API_KEY || env.SCULDOC_TOKEN)) {
-    const url2 = trimUrl(env.SCULDOC_URL);
+  if (env.SCULDOC_API_KEY || env.SCULDOC_TOKEN) {
+    const url2 = trimUrl(env.SCULDOC_URL || DEFAULT_URL);
     return {
       url: url2,
       auth: env.SCULDOC_API_KEY ? { type: "key", apiKey: env.SCULDOC_API_KEY } : { type: "token", token: envToken(env.SCULDOC_TOKEN ?? "") },
@@ -27572,7 +27572,7 @@ var logout = defineCommand({
 var WhoamiOut = external_exports.object({
   url: external_exports.string(),
   auth: external_exports.enum(["token", "key"]),
-  source: external_exports.enum(["env", "file"]).describe("env: SCULDOC_URL with SCULDOC_API_KEY or SCULDOC_TOKEN"),
+  source: external_exports.enum(["env", "file"]).describe("env: SCULDOC_API_KEY or SCULDOC_TOKEN (with SCULDOC_URL)"),
   user: external_exports.object({ id: external_exports.string(), email: external_exports.string(), name: external_exports.string(), twoFactorEnabled: external_exports.boolean() }).nullable(),
   organization: OrganizationOut.nullable(),
   organizations: external_exports.array(OrganizationOut),
@@ -44314,7 +44314,8 @@ var META_LABELS = {
   id: l("Identifiant", "Identifier"),
   name: l("Nom", "Name"),
   title: l("Titre du document", "Document title"),
-  version: l("Version", "Version"),
+  // session 92 (E15): a free mark of the author, not the number of a published version (which the API gives)
+  version: l("Rep\xE8re de version (libre)", "Version mark (free)"),
   sdm: l("Version du mod\xE8le", "Model version"),
   locale: l("Langue et pays", "Locale"),
   timeZone: l("Fuseau horaire", "Time zone"),
@@ -44615,7 +44616,7 @@ function modelCatalog() {
       { size: "size", background: "json", flowRegion: "json" }
     ),
     region: propertiesOf(Region.shape, (n) => REGION_LABELS[n]),
-    meta: propertiesOf(Meta.shape, (n) => META_LABELS[n], { locale: "fr-FR", timeZone: "Europe/Paris", outputProfile: "standard" }, [], { engine: "json", limits: "json" }, ["id", "sdm", "engine", "limits", "notes"])
+    meta: propertiesOf(Meta.shape, (n) => META_LABELS[n], { locale: "fr-FR", timeZone: "Europe/Paris", outputProfile: "standard" }, [], { engine: "json", limits: "json" }, ["id", "version", "sdm", "engine", "limits", "notes"])
   };
 }
 
@@ -45229,7 +45230,7 @@ function createMcpServer(io) {
   const api = () => {
     credentials = loadCredentials(io.env);
     if (!credentials)
-      throw new CliError("auth.required", "not signed in: run `npx @supscale/sculdoc-cli login` in a terminal (or set SCULDOC_URL and SCULDOC_API_KEY in the configuration of the MCP server)", EXIT.auth);
+      throw new CliError("auth.required", "not signed in: run `npx @supscale/sculdoc-cli login` in a terminal (or set SCULDOC_API_KEY in the configuration of the MCP server)", EXIT.auth);
     const c = credentials;
     return new Api(c, io.fetch, (token) => updateConfig((s) => ({ ...s ?? { url: c.url }, token }), io.env));
   };
@@ -45808,7 +45809,7 @@ var mcp = defineCommand({
   summary: "Run the MCP server on stdio: AI agents write, preview and publish templates, render, sign",
   description: `Tools: list_templates, get_template, get_model_schema, search_library, create_template, update_draft,
 validate_draft, preview, publish, render, import_document, send_for_signature, get_envelope. Credentials: those of
-\`sculdoc login\` (or SCULDOC_URL with SCULDOC_API_KEY or SCULDOC_TOKEN; SCULDOC_ORGANIZATION). Configuration of the
+\`sculdoc login\` (or SCULDOC_API_KEY or SCULDOC_TOKEN, SCULDOC_URL for another server; SCULDOC_ORGANIZATION). Configuration of the
 clients: https://sculdoc.com/en/docs/ai`,
   auth: "none",
   output: external_exports.null().describe("nothing: the server speaks MCP on stdin and stdout until stdin closes"),
@@ -47315,7 +47316,7 @@ var EXIT_CODES = {
   unavailable: { code: EXIT.unavailable, meaning: "the API is unreachable or failed (5xx): retry later" }
 };
 var ENVIRONMENT = {
-  SCULDOC_URL: `API origin (default ${DEFAULT_URL})`,
+  SCULDOC_URL: `API origin (default ${DEFAULT_URL}), with SCULDOC_API_KEY or SCULDOC_TOKEN or for public calls`,
   SCULDOC_API_KEY: "API key of an organization (CI); takes precedence over the stored credentials",
   SCULDOC_TOKEN: "token of the CLI (scli_\u2026), e.g. for an agent in a sandbox",
   SCULDOC_ORGANIZATION: "organization of the requests (slug or id)",
@@ -47470,7 +47471,7 @@ ${usageOf(command)}`);
     if (credentials && org)
       credentials = { ...credentials, organization: org };
     if (command.auth === "required" && !credentials)
-      throw new CliError("auth.required", "not signed in: sculdoc login (or SCULDOC_URL + SCULDOC_API_KEY)", EXIT.auth);
+      throw new CliError("auth.required", "not signed in: sculdoc login (or SCULDOC_API_KEY)", EXIT.auth);
     if (command.auth === "user" && credentials?.auth.type !== "token")
       throw new CliError("auth.user_required", credentials ? "this command needs a sign-in through the browser (sculdoc login), not an API key" : "not signed in: sculdoc login", EXIT.auth);
     let api;
