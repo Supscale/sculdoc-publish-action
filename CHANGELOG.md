@@ -1,5 +1,13 @@
 # @sculdoc/github-action
 
+## 1.1.2
+
+### Patch Changes
+
+- Updated dependencies [793a116]
+- Updated dependencies [9f07fb1]
+  - @supscale/sculdoc-cli@0.3.2
+
 ## 1.1.1
 
 ### Patch Changes
